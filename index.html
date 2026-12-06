@@ -233,6 +233,399 @@ function crSave(){
 
 var unsubscribeCloud = null, CLOUD_LOADED = false;
 
+/* --- Auto-sync: Registered Courses <-> Live Result <-> Academic Result --- */
+var SYNC_MAPS = {
+    cr:{code:0,title:1,credit:2,teacher:5},
+    lv:{code:0,title:1,credit:2,teacher:4},
+    rs:{code:0,title:1,credit:2}
+};
+function syncStores(){
+    return {
+        cr:{st:CR_STORE, save:crSave},
+        lv:{st:LV_STORE, save:lvSave},
+        rs:{st:RS, save:rsSave}
+    };
+}
+function syncNorm(x){ return String(x==null?'':x).trim().toLowerCase(); }
+function syncSemKey(n){
+    var m = String(n||'').match(/(?:^|\D)(\d{3})(?:\D|$)/);
+    return m ? m[1] : syncNorm(n).replace(/\s+/g,'');
+}
+function syncFmt(target, field, v){
+    if(field !== 'credit') return v;
+    var t = String(v==null?'':v).trim();
+    if(t === '' || isNaN(Number(t))) return v;
+    return target === 'rs' ? Number(t).toFixed(2) : String(Number(t));
+}
+function syncFindSem(st, key){
+    var a = st.sems || [];
+    for(var i=0;i<a.length;i++){ if(syncSemKey(a[i].name) === key) return a[i]; }
+    return null;
+}
+function syncEnsureSem(t, name){
+    var S = syncStores(), st = S[t].st;
+    if(!st.sems) st.sems = [];
+    var sm = syncFindSem(st, syncSemKey(name));
+    if(!sm){
+        sm = (t === 'rs') ? {name:name, top:'0.00', courses:[], tc:'0.00', sg:'0.00'} : {name:name, courses:[]};
+        st.sems.push(sm);
+        S[t].save();
+    }
+    if(!sm.courses) sm.courses = [];
+    return sm;
+}
+function syncCount(sem, cn, codeIdx){
+    var n = 0;
+    (sem.courses || []).forEach(function(r){ if(syncNorm(r[codeIdx]) === cn) n++; });
+    return n;
+}
+function syncNth(sem, codeIdx, cn, k){
+    var n = 0, rows = sem.courses || [];
+    for(var i=0;i<rows.length;i++){
+        if(syncNorm(rows[i][codeIdx]) === cn){
+            if(n === k) return {row:rows[i], idx:i};
+            n++;
+        }
+    }
+    return null;
+}
+function syncNewRow(t, code, title, credit, teacher){
+    var cr = syncFmt(t, 'credit', credit);
+    if(t === 'cr') return [code, title, cr, 'REGULAR', '', teacher || ''];
+    if(t === 'lv') return [code, title, cr, '', teacher || '', ["0%","0","0","0","0","0","0"]];
+    return [code, title, cr, '', '0.00'];
+}
+var RS_AUTO = true;
+try{ RS_AUTO = (localStorage.getItem('diu_rs_auto') !== '0'); }catch(e){}
+function rsR2(x){ return (Math.round((Number(x) + 1e-9) * 100) / 100).toFixed(2); }
+function rsCalcInfo(s){
+    var rows = [], totalCredit = 0, cc = 0, pts = 0;
+    ((s && s.courses) || []).forEach(function(c){
+        var cr = parseFloat(c[2]);
+        var gpRaw = String(c[4]==null ? '' : c[4]).trim();
+        var gp = parseFloat(gpRaw);
+        var grade = String(c[3]==null ? '' : c[3]).trim().toUpperCase();
+        var crOk = !isNaN(cr) && cr >= 0;
+        var gpOk = gpRaw !== '' && !isNaN(gp) && gp >= 0 && gp <= 4;
+        if(crOk) totalCredit += cr;
+        var counted = crOk && gpOk && (gp > 0 || grade === 'F');
+        if(counted){ cc += cr; pts += cr * gp; }
+        rows.push({ code:c[0], cr:(crOk ? cr : null), gp:(gpOk ? gp : null), bad:(gpRaw !== '' && !gpOk), counted:counted, pts:(counted ? cr * gp : null) });
+    });
+    return { rows:rows, totalCredit:totalCredit, countedCredit:cc, points:pts, sgpa:(cc > 0 ? pts / cc : null) };
+}
+function rsCgpaInfo(){
+    var cc = 0, pts = 0, n = 0;
+    (RS.sems || []).forEach(function(sm){
+        var i = rsCalcInfo(sm);
+        if(i.countedCredit > 0){ cc += i.countedCredit; pts += i.points; n++; }
+    });
+    return { cgpa:(cc > 0 ? pts / cc : null), credits:cc, sems:n };
+}
+function rsCalcSem(s){
+    var info = rsCalcInfo(s);
+    s.tc = info.totalCredit.toFixed(2);
+    if(RS_AUTO && info.sgpa != null){ s.sg = rsR2(info.sgpa); s.top = s.sg; }
+}
+function rsCalcHtml(){
+    var s = rsCur(), info = rsCalcInfo(s), cg = rsCgpaInfo();
+    var f2 = function(x){ return x == null ? '—' : Number(x).toFixed(2); };
+    var rows = info.rows.map(function(r,i){
+        var note = r.bad ? ' ⚠' : (r.counted ? '' : ' <small style="color:#888">pending</small>');
+        return '<tr><td>'+(i+1)+'</td><td>'+rsEsc(r.code)+'</td><td>'+f2(r.cr)+'</td><td>'+(r.gp==null?'—':r.gp.toFixed(2))+note+'</td><td>'+f2(r.pts)+'</td></tr>';
+    }).join('');
+    var applied = (info.sgpa != null && Number(s.sg).toFixed(2) === rsR2(info.sgpa));
+    return '<div style="border:2px solid #4a4272;border-radius:12px;padding:14px;margin:14px 0;background:#f6f4fc">'
+    +'<h3 style="margin:0 0 10px;font-size:17px">🧮 GPA Calculator (live preview)</h3>'
+    +'<div class="tw"><table><thead><tr><th>SL</th><th>Course</th><th>Credit</th><th>Grade Point</th><th>Credit × GP</th></tr></thead><tbody>'+rows+'</tbody></table></div>'
+    +'<div style="margin-top:10px;line-height:1.7">'
+    +'Total Credit: <b>'+info.totalCredit.toFixed(2)+'</b><br>'
+    +'Credit counted (graded): <b>'+info.countedCredit.toFixed(2)+'</b><br>'
+    +'Total Points: <b>'+info.points.toFixed(2)+'</b></div>'
+    +'<div style="font-size:22px;margin:10px 0 4px"><b>SGPA: '+(info.sgpa == null ? '—' : rsR2(info.sgpa))+'</b></div>'
+    +(info.sgpa == null ? '<div style="font-size:13px;color:#a05a00">Enter Grade Points above (0.00 with no grade = pending). Use grade F for a failed course.</div>'
+        : '<div style="font-size:13px;color:'+(applied ? '#198754' : '#a05a00')+'">'+(applied ? '✓ Already on the result page' : 'Not on the result page yet — tap "Use this SGPA"')+'</div>')
+    +'<div style="font-size:16px;margin-top:8px">CGPA (all semesters): <b>'+(cg.cgpa == null ? '—' : rsR2(cg.cgpa))+'</b> <small style="color:#777">('+cg.sems+' semester(s), '+cg.credits.toFixed(2)+' credits; retakes are counted separately)</small></div>'
+    +'<div class="rs-btns" style="margin-top:12px"><button class="btn" style="background:#198754" onclick="rsApplyCalc()">✅ Use this SGPA</button></div>'
+    +'<label style="display:block;margin-top:10px;font-size:14px"><input type="checkbox" '+(RS_AUTO ? 'checked' : '')+' onchange="rsToggleAuto(this)"> Auto-apply SGPA while I type</label>'
+    +'</div>';
+}
+function rsCalcPaint(){
+    var cb = document.getElementById('rsCalcBox');
+    if(cb) cb.innerHTML = rsCalcHtml();
+}
+function rsApplyCalc(){
+    var s = rsCur(), info = rsCalcInfo(s);
+    if(info.sgpa == null){ alert('No graded course yet. Enter Grade Points first.'); return; }
+    s.tc = info.totalCredit.toFixed(2);
+    s.sg = rsR2(info.sgpa);
+    s.top = s.sg;
+    rsSave();
+    rsSyncInputs();
+    rsPaint(false);
+}
+function rsToggleAuto(el){
+    RS_AUTO = !!el.checked;
+    try{ localStorage.setItem('diu_rs_auto', RS_AUTO ? '1' : '0'); }catch(e){}
+    if(RS_AUTO) rsAutoCalc();
+    rsPaint(false);
+}
+function rsAutoCalc(){
+    rsCalcSem(rsCur());
+    rsSave();
+    rsSyncInputs();
+}
+function rsSyncInputs(){
+    var s = rsCur();
+    [['rsInTop', s.top], ['rsInTc', s.tc], ['rsInSg', s.sg]].forEach(function(p){
+        var e = document.getElementById(p[0]);
+        if(e && e !== document.activeElement) e.value = p[1];
+    });
+}
+
+/* edit of one cell (code / title / credit / teacher) */
+function syncField(src, i, j, oldVal){
+    try{
+        var S = syncStores(), st0 = S[src].st, semSrc = st0.sems[st0.sel];
+        if(!semSrc || !semSrc.courses || !semSrc.courses[i]) return;
+        var row = semSrc.courses[i], m = SYNC_MAPS[src], field = null;
+        Object.keys(m).forEach(function(k){ if(m[k] === j) field = k; });
+        if(!field) return;
+        var oldCode = syncNorm(field === 'code' ? oldVal : row[m.code]);
+        if(!oldCode) return;
+        var k = 0;
+        for(var x=0; x<i; x++){ if(syncNorm(semSrc.courses[x][m.code]) === oldCode) k++; }
+        var key = syncSemKey(semSrc.name), newVal = row[j];
+        Object.keys(S).forEach(function(t){
+            if(t === src) return;
+            var mm = SYNC_MAPS[t];
+            if(mm[field] == null) return;
+            var sm = syncFindSem(S[t].st, key);
+            if(!sm) return;
+            var hit = syncNth(sm, mm.code, oldCode, k);
+            if(!hit) return;
+            var v = syncFmt(t, field, newVal);
+            if(hit.row[mm[field]] !== v){
+                hit.row[mm[field]] = v;
+                if(t === 'rs' && field === 'credit') rsCalcSem(sm);
+                S[t].save();
+            }
+        });
+    }catch(e){ console.log('sync error', e); }
+}
+/* new course row added in one place -> add to the others */
+function syncAddRow(src, idx){
+    try{
+        var S = syncStores(), st0 = S[src].st, semSrc = st0.sems[st0.sel];
+        if(!semSrc || !semSrc.courses || !semSrc.courses[idx]) return;
+        var row = semSrc.courses[idx], m = SYNC_MAPS[src], cn = syncNorm(row[m.code]);
+        if(!cn) return;
+        var cntSrc = syncCount(semSrc, cn, m.code);
+        Object.keys(S).forEach(function(t){
+            if(t === src) return;
+            var sm = syncEnsureSem(t, semSrc.name), mm = SYNC_MAPS[t];
+            if(syncCount(sm, cn, mm.code) < cntSrc){
+                sm.courses.push(syncNewRow(t, row[m.code], row[m.title], row[m.credit], m.teacher != null ? row[m.teacher] : ''));
+                if(t === 'rs') rsCalcSem(sm);
+                S[t].save();
+            }
+        });
+    }catch(e){ console.log('sync add error', e); }
+}
+/* delete of a course row: plan first (before splice), apply after */
+function syncPlanDel(src, i){
+    var plan = {src:src, key:'', cn:'', k:0, count:0};
+    try{
+        var S = syncStores(), st0 = S[src].st, semSrc = st0.sems[st0.sel], m = SYNC_MAPS[src];
+        var cn = syncNorm(semSrc.courses[i][m.code]);
+        if(!cn) return plan;
+        var k = 0;
+        for(var x=0; x<i; x++){ if(syncNorm(semSrc.courses[x][m.code]) === cn) k++; }
+        plan.key = syncSemKey(semSrc.name); plan.cn = cn; plan.k = k;
+        Object.keys(S).forEach(function(t){
+            if(t === src) return;
+            var sm = syncFindSem(S[t].st, plan.key);
+            if(sm && syncNth(sm, SYNC_MAPS[t].code, cn, k)) plan.count++;
+        });
+    }catch(e){ console.log('sync plan error', e); }
+    return plan;
+}
+function syncApplyDel(plan){
+    try{
+        if(!plan.cn) return;
+        var S = syncStores();
+        Object.keys(S).forEach(function(t){
+            if(t === plan.src) return;
+            var sm = syncFindSem(S[t].st, plan.key);
+            if(!sm) return;
+            var hit = syncNth(sm, SYNC_MAPS[t].code, plan.cn, plan.k);
+            if(hit){
+                sm.courses.splice(hit.idx, 1);
+                if(t === 'rs') rsCalcSem(sm);
+                S[t].save();
+            }
+        });
+    }catch(e){ console.log('sync del error', e); }
+}
+/* semester add / rename / delete */
+function syncAddSem(src, name){
+    try{
+        Object.keys(syncStores()).forEach(function(t){ if(t !== src) syncEnsureSem(t, name); });
+    }catch(e){ console.log('sync sem add error', e); }
+}
+function syncRenameSem(src, oldName, newName){
+    try{
+        var S = syncStores(), key = syncSemKey(oldName);
+        Object.keys(S).forEach(function(t){
+            if(t === src) return;
+            var sm = syncFindSem(S[t].st, key);
+            if(sm && sm.name !== newName){ sm.name = newName; S[t].save(); }
+        });
+    }catch(e){ console.log('sync rename error', e); }
+}
+function syncDelSem(src, name){
+    try{
+        var S = syncStores(), key = syncSemKey(name);
+        Object.keys(S).forEach(function(t){
+            if(t === src) return;
+            var st = S[t].st, a = st.sems || [];
+            if(a.length < 2) return;
+            for(var i=0;i<a.length;i++){
+                if(syncSemKey(a[i].name) === key){ a.splice(i,1); st.sel = 0; S[t].save(); break; }
+            }
+        });
+    }catch(e){ console.log('sync sem del error', e); }
+}
+/* one-click: make Live Result and Academic Result match Registered Courses */
+function syncAllFromCR(){
+    if(!confirm('Match Live Result and Academic Result with Registered Courses?\n(Adds missing courses and updates code, title, credit and teacher. Marks and grades are not touched.)')) return;
+    var added = 0, fixed = 0;
+    (CR_STORE.sems || []).forEach(function(cs){
+        if(!cs.courses || !cs.courses.length) return;
+        ['lv','rs'].forEach(function(t){
+            var sm = syncEnsureSem(t, cs.name), mm = SYNC_MAPS[t], seen = {};
+            cs.courses.forEach(function(c){
+                var cn = syncNorm(c[0]);
+                if(!cn) return;
+                var k = seen[cn] || 0; seen[cn] = k + 1;
+                var hit = syncNth(sm, mm.code, cn, k);
+                if(!hit){
+                    sm.courses.push(syncNewRow(t, c[0], c[1], c[2], c[5]));
+                    added++;
+                } else {
+                    ['title','credit','teacher'].forEach(function(f){
+                        if(mm[f] == null) return;
+                        var v = syncFmt(t, f, c[SYNC_MAPS.cr[f]]);
+                        if(hit.row[mm[f]] !== v){ hit.row[mm[f]] = v; fixed++; }
+                    });
+                }
+            });
+            if(t === 'rs') rsCalcSem(sm);
+        });
+    });
+    lvSave(); rsSave();
+    alert('Done. Added: ' + added + ' course(s), updated: ' + fixed + ' field(s).\nNow press "Save to Cloud".');
+    render(true);
+}
+
+/* --- Semester display order: newest on top, oldest at the bottom (by semester number like 251, 252 ... 263) --- */
+function semOrder(sems){
+    var idx = (sems || []).map(function(x,i){
+        var m = String((x && x.name) || '').match(/(?:^|\D)(\d{3})(?:\D|$)/);
+        return { i:i, k:(m ? parseInt(m[1],10) : Infinity) };
+    });
+    idx.sort(function(a,b){
+        if(a.k !== b.k) return b.k > a.k ? 1 : -1;
+        return b.i - a.i;
+    });
+    return idx.map(function(x){ return x.i; });
+}
+function clrOrder(){
+    clrFix();
+    return semOrder(CLR_STORE.rows.map(function(r){ return { name:r[0] }; }));
+}
+
+/* --- CLEARANCE STORE --- */
+var CLR_KEY = 'diu_clearance_v1', CLR_ED = false;
+function getDefClearance(){ return { rows: CL.map(function(r){ return r.slice(); }) }; }
+var CLR_STORE = getDefClearance();
+function clrSave(){ try{ localStorage.setItem(CLR_KEY, JSON.stringify(CLR_STORE)); }catch(e){} }
+(function(){
+    try{ var a = localStorage.getItem(CLR_KEY); if(a) CLR_STORE = JSON.parse(a); }catch(e){}
+})();
+function clrFix(){
+    if(!CLR_STORE || !Array.isArray(CLR_STORE.rows)) CLR_STORE = getDefClearance();
+}
+function clrPaint(){ if(CUR === 'clearance') render(true); }
+function clrToggle(i, j){
+    clrFix();
+    var r = CLR_STORE.rows[i];
+    if(!r) return;
+    r[j] = r[j] ? 0 : 1;
+    clrSave();
+    clrPaint();
+}
+function clrName(i, el){
+    clrFix();
+    if(CLR_STORE.rows[i]){ CLR_STORE.rows[i][0] = el.value; clrSave(); }
+}
+function clrAdd(){
+    clrFix();
+    var el = document.getElementById('clrNew'), n = el && el.value ? el.value.trim() : '';
+    if(!n){ if(el) el.focus(); return; }
+    CLR_STORE.rows.push([n, 0, 0, 0]);
+    clrSave();
+    clrPaint();
+}
+/* --- TEACHING EVALUATION (read-only, built from Registered Courses + Clearance) --- */
+var TE_SEL = -1;
+function teFinalDone(semName){
+    try{
+        clrFix();
+        var key = syncSemKey(semName), rows = CLR_STORE.rows || [];
+        for(var i=0;i<rows.length;i++){
+            if(syncSemKey(rows[i][0]) === key) return !!rows[i][3];
+        }
+    }catch(e){}
+    return false;
+}
+function teSearch(){
+    var el = document.getElementById('teSemSel');
+    if(el){
+        var v = parseInt(el.value, 10);
+        if(!isNaN(v)) TE_SEL = v;
+    }
+    if(CUR === 'teaching') render(true);
+}
+function teHtml(){
+    if(!CR_STORE.sems || !CR_STORE.sems.length) CR_STORE = getDefRegCourses();
+    var sel = (TE_SEL >= 0 && TE_SEL < CR_STORE.sems.length) ? TE_SEL : CR_STORE.sel;
+    if(sel < 0 || sel >= CR_STORE.sems.length) sel = 0;
+    var sm = CR_STORE.sems[sel];
+    var opts = semOrder(CR_STORE.sems).map(function(i){ var x = CR_STORE.sems[i];
+        return '<option value="'+i+'"'+(i===sel?' selected':'')+'>'+rsEsc(x.name)+'</option>';
+    }).join('');
+    var done = teFinalDone(sm.name);
+    var badge = done
+        ? '<span style="background:#7ac70c;color:#fff;font-weight:700;padding:6px 12px;border-radius:8px;font-size:15px;white-space:nowrap">Submitted</span>'
+        : '<span style="background:#dc3545;color:#fff;font-weight:700;padding:6px 12px;border-radius:8px;font-size:15px;white-space:nowrap">Not Submitted</span>';
+    var rows = (sm.courses || []).map(function(d){
+        var course = rsEsc(d[1]) + (d[0] ? ', ' + rsEsc(d[0]) : '');
+        return '<tr><td>'+badge+'</td><td>'+course+'</td><td>'+rsEsc(d[4])+'</td><td>'+rsEsc(d[5])+'</td></tr>';
+    }).join('');
+    return '<label style="font-size:14px">Select Semester</label><select class="s" id="teSemSel" style="margin:8px 0">'+opts+'</select><button class="btn full" onclick="teSearch()">Search</button>'
+        + T(['Submit Status','Course','Section','Teacher'], rows, (rows ? '' : 'No courses registered for this semester.'));
+}
+function clrDel(i){
+    clrFix();
+    var r = CLR_STORE.rows[i];
+    if(!r) return;
+    if(!confirm('Delete "' + r[0] + '"?')) return;
+    CLR_STORE.rows.splice(i, 1);
+    clrSave();
+    clrPaint();
+}
+
 function loadCloudData(){
     if(!window.fbReady){
         window.addEventListener('fbready', function(){ loadCloudData(); }, { once: true });
@@ -252,7 +645,8 @@ function loadCloudData(){
                             if(parsed.results) { RS = parsed.results; rsSave(); }
                             if(parsed.courses) { CR_STORE = parsed.courses; crSave(); }
                             if(parsed.ledger) { LEDGER_STORE = parsed.ledger; ledgerFix(); ledgerSave(); }
-                            render();
+                            if(parsed.clearance) { CLR_STORE = parsed.clearance; clrFix(); clrSave(); }
+                            render(true);
                             rsPaint(true);
                         } catch(err) {}
                     }
@@ -275,7 +669,8 @@ async function syncToCloud(){
                 live: LV_STORE,
                 results: RS,
                 courses: CR_STORE,
-                ledger: LEDGER_STORE
+                ledger: LEDGER_STORE,
+                clearance: CLR_STORE
             };
 
             var safePayload = JSON.stringify(rawBundle);
@@ -285,7 +680,7 @@ async function syncToCloud(){
             }, { merge: false });
 
             // লোকাল স্টোরেজ আপডেট
-            lvSave(); rsSave(); crSave(); ledgerSave();
+            lvSave(); rsSave(); crSave(); ledgerSave(); clrSave();
 
             alert("Data successfully saved to Firebase!");
         } else {
@@ -309,8 +704,10 @@ function crCur(){
 function crCell(i, j, el){
     var cur = crCur();
     if(cur.courses && cur.courses[i]){
+        var oldV = cur.courses[i][j];
         cur.courses[i][j] = el.value;
         crSave();
+        syncField('cr', i, j, oldV);
     }
 }
 function crAddRow(){
@@ -318,20 +715,25 @@ function crAddRow(){
     if(!cur.courses) cur.courses = [];
     cur.courses.push(["NEW CODE","New Course Title","3","REGULAR","45_A","Teacher Name"]);
     crSave();
-    if(CUR==='course') render();
+    syncAddRow('cr', cur.courses.length - 1);
+    if(CUR==='course') render(true);
 }
 function crDelRow(i){
     var cur = crCur();
     if(cur.courses && cur.courses[i]){
+        var plan = syncPlanDel('cr', i);
+        if(plan.count > 0 && !confirm('This course also exists in Live Result / Academic Result. Delete it from all of them?')) return;
         cur.courses.splice(i,1);
         crSave();
-        if(CUR==='course') render();
+        syncApplyDel(plan);
+        if(CUR==='course') render(true);
     }
 }
 function crSetName(el){
-    var cur = crCur();
+    var cur = crCur(), old = cur.name;
     cur.name = el.value;
     crSave();
+    syncRenameSem('cr', old, el.value);
     var selEl = document.getElementById('crSemSel');
     if(selEl && selEl.options[selEl.selectedIndex]){
         selEl.options[selEl.selectedIndex].text = el.value;
@@ -343,15 +745,18 @@ function crAddSem(){
     CR_STORE.sems.push({ name: n, courses: [] });
     CR_STORE.sel = CR_STORE.sems.length - 1;
     crSave();
+    syncAddSem('cr', n);
     if(el) el.value = '';
     if(CUR==='course') render();
 }
 function crDelSem(){
     if(CR_STORE.sems.length < 2){ alert('At least one semester is required.'); return; }
-    if(!confirm('Delete "'+crCur().name+'"?')) return;
+    var nm = crCur().name;
+    if(!confirm('Delete "'+nm+'"?\nIt will also be removed from Live Result and Academic Result.')) return;
     CR_STORE.sems.splice(CR_STORE.sel, 1);
     CR_STORE.sel = 0;
     crSave();
+    syncDelSem('cr', nm);
     if(CUR==='course') render();
 }
 function crSearch(){
@@ -387,7 +792,7 @@ function crEdRender(){
     '<div class="rs-btns"><button class="btn" onclick="crAddSem()">＋ Add Semester</button><button class="rs-x" onclick="crDelSem()">Delete this semester</button></div>'+
     '<div class="fld"><label>Semester name (selected)</label><input class="rs-in" value="'+rsEsc(cur.name)+'" oninput="crSetName(this)"></div>'+
     '<div class="tw"><table><thead><tr><th>SL</th><th>Code</th><th>Title</th><th>Cr</th><th>Type</th><th>Sec</th><th>Teacher</th><th>Action</th></tr></thead><tbody>'+rows+'</tbody></table></div>'+
-    '<div class="rs-btns" style="margin-top:12px"><button class="btn" onclick="crAddRow()">＋ Add Course</button><button class="btn" style="background:#0d6efd" onclick="syncToCloud()">💾 Save to Cloud</button><button class="btn" style="background:#198754" onclick="CR_ED=false;render()">Done</button></div></div>';
+    '<div class="rs-btns" style="margin-top:12px"><button class="btn" onclick="crAddRow()">＋ Add Course</button><button class="btn" style="background:#0d6efd" onclick="syncToCloud()">💾 Save to Cloud</button><button class="btn" style="background:#6f42c1" onclick="syncAllFromCR()">🔄 Sync All to Live &amp; Academic</button><button class="btn" style="background:#198754" onclick="CR_ED=false;render()">Done</button></div></div>';
 }
 
 function T(h,rows,empty){return '<div class="tw"><table><thead><tr>'+h.map(function(x){return'<th>'+x+'</th>'}).join('')+'</tr></thead><tbody>'+(rows||'')+'</tbody></table>'+(empty?'<div class="empty">'+empty+'</div>':'')+'</div>'}
@@ -437,8 +842,10 @@ function lvCur(){
 function lvCell(i, j, el){
     var cur = lvCur();
     if(cur.courses && cur.courses[i]){
+        var oldV = cur.courses[i][j];
         cur.courses[i][j] = el.value;
         lvSave();
+        syncField('lv', i, j, oldV);
     }
 }
 function lvStatCell(i, statIdx, el){
@@ -455,20 +862,25 @@ function lvAddRow(){
     if(!cur.courses) cur.courses = [];
     cur.courses.push(["NEW CODE","New Course Title",3,"45_A","Teacher Name",["0%","0","0","0","0","0","0"]]);
     lvSave();
-    if(CUR==='live') render();
+    syncAddRow('lv', cur.courses.length - 1);
+    if(CUR==='live') render(true);
 }
 function lvDelRow(i){
     var cur = lvCur();
     if(cur.courses && cur.courses[i]){
+        var plan = syncPlanDel('lv', i);
+        if(plan.count > 0 && !confirm('This course also exists in Registered Courses / Academic Result. Delete it from all of them?')) return;
         cur.courses.splice(i,1);
         lvSave();
-        if(CUR==='live') render();
+        syncApplyDel(plan);
+        if(CUR==='live') render(true);
     }
 }
 function lvSetName(el){
-    var cur = lvCur();
+    var cur = lvCur(), old = cur.name;
     cur.name = el.value;
     lvSave();
+    syncRenameSem('lv', old, el.value);
     var selEl = document.getElementById('lvSemSel');
     if(selEl && selEl.options[selEl.selectedIndex]){
         selEl.options[selEl.selectedIndex].text = el.value;
@@ -480,15 +892,18 @@ function lvAddSem(){
     LV_STORE.sems.push({ name: n, courses: [] });
     LV_STORE.sel = LV_STORE.sems.length - 1;
     lvSave();
+    syncAddSem('lv', n);
     if(el) el.value = '';
     if(CUR==='live') render();
 }
 function lvDelSem(){
     if(LV_STORE.sems.length < 2){ alert('At least one semester is required.'); return; }
-    if(!confirm('Delete "'+lvCur().name+'"?')) return;
+    var nm = lvCur().name;
+    if(!confirm('Delete "'+nm+'"?\nIt will also be removed from Registered Courses and Academic Result.')) return;
     LV_STORE.sems.splice(LV_STORE.sel, 1);
     LV_STORE.sel = 0;
     lvSave();
+    syncDelSem('lv', nm);
     if(CUR==='live') render();
 }
 function lvSearch(){
@@ -574,7 +989,7 @@ function rsCur(){
     return RS.sems[RS.sel];
 }
 function rsTop(){
-    var o = RS.sems.map(function(x,i){
+    var o = semOrder(RS.sems).map(function(i){ var x = RS.sems[i];
         return '<option value="'+i+'"'+(i===RS.sel?' selected':'')+'>'+rsEsc(x.name || 'Unnamed')+'</option>';
     }).join('');
     return '<div class="card"><div class="rs-title"><h2>Academic Result</h2></div><label class="rs-lbl">Select Semester</label><select class="rs-sel" id="rsSel">'+o+'</select><button class="btn full" onclick="rsSearch()">Search</button></div>';
@@ -589,7 +1004,7 @@ function rsBody(){
     var gr = G.map(function(g){return '<tr><td>'+g[0]+'</td><td>'+g[1]+'</td><td>'+g[2]+'</td><td>'+g[3]+'</td></tr>';}).join('');
     
     return '<div class="card rs-st"><h2>🎓 Student Information</h2><div class="rs-name">Anik Biswas</div>'
-    +'<div class="rs-li"><i>🖥️</i>B.Sc. in Software Engineering</div><div class="rs-li"><i>👥</i>Batch: 45</div><div class="rs-li"><i>🪪</i>Student ID: 0242510005341518</div><div class="rs-li"><i>📇</i>Reg ID: 251-35-518</div><div class="rs-li"><i>ℹ️</i>SGPA of '+rsEsc(s.name)+': '+rsEsc(s.top)+'</div>'
+    +'<div class="rs-li"><i>🖥️</i>B.Sc. in Software Engineering</div><div class="rs-li"><i>👥</i>Batch: 45</div><div class="rs-li"><i>🪪</i>Student ID: 0242510005341518</div><div class="rs-li"><i>📇</i>Reg ID: 251-35-518</div><div class="rs-li"><i>ℹ️</i>SGPA of '+rsEsc(s.name)+': '+rsEsc(s.sg)+'</div>'
     +'<div class="rs tw" style="margin-top:22px"><table><thead><tr><th>SL</th><th>Course Code</th><th>Course Title</th><th>Credit</th><th>Grade</th><th>Grade Point</th></tr></thead><tbody>'+rows+'<tr class="tot"><td colspan="3" style="text-align:right">Total Credit</td><td>'+rsEsc(s.tc)+'</td><td style="text-align:right">SGPA</td><td>'+rsEsc(s.sg)+'</td></tr></tbody></table></div>'
     +'<div class="rs-nb">N.B. : If you see Teaching Evaluation Pending in any course. Please complete <a onclick="go(\'teaching\')">Teaching Evaluation</a>.</div></div>'
     +'<div class="card rs-gr"><h2>UGC Uniform Grading System</h2><div class="rs tw"><table><thead><tr><th>Marks (%)</th><th>Grade</th><th>Grade Point</th><th>Remarks</th></tr></thead><tbody>'+gr+'</tbody></table><div class="rs-eff">Effective from Summer Semester 2007</div></div></div>';
@@ -605,10 +1020,10 @@ function rsEd(){
     return '<div class="card rs-ed"><h2>Review – Edit Academic Result</h2>'
     +'<div class="fld"><label>New semester name</label><input class="rs-in" id="rsNew" placeholder="e.g. Fall 2026, 263"></div><div class="rs-btns"><button class="btn" onclick="rsAddSem()">＋ Add Semester</button><button class="rs-x" onclick="rsDelSem()">Delete this semester</button></div>'
     +'<div class="fld"><label>Semester name (selected)</label><input class="rs-in" value="'+rsEsc(s.name)+'" oninput="rsSet(\'name\',this.value)"></div>'
-    +'<div class="fld"><label>SGPA of '+rsEsc(s.name)+' (top line)</label><input class="rs-in" value="'+rsEsc(s.top)+'" oninput="rsSet(\'top\',this.value)"></div>'
+    +'<div class="fld"><label>SGPA of '+rsEsc(s.name)+' (top line)</label><input class="rs-in" id="rsInTop" value="'+rsEsc(s.sg)+'" oninput="rsSet(\'top\',this.value)"></div>'
     +'<div class="tw"><table><thead><tr><th>SL</th><th>Course Code</th><th>Course Title</th><th>Credit</th><th>Grade</th><th>Grade Point</th><th></th></tr></thead><tbody>'+rows+'</tbody></table></div>'
     +'<div class="rs-btns"><button class="btn" onclick="rsAddRow()">＋ Add Course</button><button class="btn" style="background:#0d6efd" onclick="syncToCloud()">💾 Save to Cloud</button></div>'
-    +'<div class="g2"><div class="fld"><label>Total Credit</label><input class="rs-in" value="'+rsEsc(s.tc)+'" oninput="rsSet(\'tc\',this.value)"></div><div class="fld"><label>SGPA (table)</label><input class="rs-in" value="'+rsEsc(s.sg)+'" oninput="rsSet(\'sg\',this.value)"></div></div>'
+    +'<div id="rsCalcBox">'+rsCalcHtml()+'</div><div class="g2"><div class="fld"><label>Total Credit</label><input class="rs-in" id="rsInTc" value="'+rsEsc(s.tc)+'" oninput="rsSet(\'tc\',this.value)"></div><div class="fld"><label>SGPA (table)</label><input class="rs-in" id="rsInSg" value="'+rsEsc(s.sg)+'" oninput="rsSet(\'sg\',this.value)"></div></div>'
     +'<button class="btn full" onclick="rsToggle()">Done</button></div>';
 }
 function rsPaint(e){
@@ -619,6 +1034,7 @@ function rsPaint(e){
         var ed = document.getElementById('rsEd');
         if(ed) ed.innerHTML = rsEd();
     }
+    rsCalcPaint();
 }
 
 var RS_PW='wanik203', RS_UNL=false;
@@ -641,7 +1057,7 @@ function rsUnlock(){
     if(v === RS_PW){
         RS_UNL = true;
         try{ localStorage.setItem('diu_rs_unlock','1'); }catch(e){}
-        document.getElementById('pwBox').innerHTML='<div class="pw-ov"><div class="pw-box"><h3>Select Option to Edit</h3><div class="rs-btns" style="flex-direction:column;gap:10px"><button class="btn full" onclick="rsPwClose();go(\'results\');RS_ED=true;rsPaint(true)">✏️ Edit Academic Result</button><button class="btn full" style="background:#198754" onclick="rsPwClose();go(\'live\');LV_ED=true;render()">✏️ Edit Live Results</button><button class="btn full" style="background:#0d6efd" onclick="rsPwClose();go(\'course\');CR_ED=true;render()">✏️ Edit Registered Courses</button><button class="btn full" style="background:#ffc107;color:#000" onclick="rsPwClose();go(\'ledger\');LEDGER_ED=true;render()">✏️ Edit Payment Ledger</button><button class="btn full" style="background:#8a8fa8" onclick="rsPwClose()">Cancel</button></div></div></div>';
+        document.getElementById('pwBox').innerHTML='<div class="pw-ov"><div class="pw-box"><h3>Select Option to Edit</h3><div class="rs-btns" style="flex-direction:column;gap:10px"><button class="btn full" onclick="rsPwClose();go(\'results\');RS_ED=true;rsPaint(true)">✏️ Edit Academic Result</button><button class="btn full" style="background:#198754" onclick="rsPwClose();go(\'live\');LV_ED=true;render()">✏️ Edit Live Results</button><button class="btn full" style="background:#0d6efd" onclick="rsPwClose();go(\'course\');CR_ED=true;render()">✏️ Edit Registered Courses</button><button class="btn full" style="background:#ffc107;color:#000" onclick="rsPwClose();go(\'ledger\');LEDGER_ED=true;render()">✏️ Edit Payment Ledger</button><button class="btn full" style="background:#6f42c1" onclick="rsPwClose();go(\'clearance\');CLR_ED=true;render()">✏️ Edit Clearance</button><button class="btn full" style="background:#8a8fa8" onclick="rsPwClose()">Cancel</button></div></div></div>';
     } else {
         var err = document.getElementById('pwErr');
         if(err) err.style.display = 'block';
@@ -658,21 +1074,45 @@ function rsSearch(){
     }
     rsPaint(true);
 }
-function rsSet(k,v){ rsCur()[k]=v; rsSave(); rsPaint(false); }
+function rsSet(k,v){
+    var s = rsCur(), old = s.name;
+    s[k] = v;
+    if(k === 'top') s.sg = v;
+    else if(k === 'sg') s.top = v;
+    else if(k === 'name') syncRenameSem('rs', old, v);
+    rsSave();
+    rsSyncInputs();
+    rsPaint(false);
+}
 function rsCell(i,j,v){
     var c = rsCur().courses;
-    if(c && c[i]) { c[i][j] = v; rsSave(); rsPaint(false); }
+    if(c && c[i]) {
+        var oldV = c[i][j];
+        c[i][j] = v;
+        rsSave();
+        syncField('rs', i, j, oldV);
+        if(j === 2 || j === 3 || j === 4) rsAutoCalc();
+        rsPaint(false);
+    }
 }
 function rsAddRow(){
-    if(!rsCur().courses) rsCur().courses = [];
-    rsCur().courses.push(['','','','','']);
+    var cur = rsCur();
+    if(!cur.courses) cur.courses = [];
+    cur.courses.push(['NEW CODE','New Course Title','3.00','','0.00']);
+    rsCalcSem(cur);
     rsSave();
+    syncAddRow('rs', cur.courses.length - 1);
     rsPaint(true);
 }
 function rsDelRow(i){
-    if(rsCur().courses && rsCur().courses[i]) {
-        rsCur().courses.splice(i,1);
+    var cur = rsCur();
+    if(cur.courses && cur.courses[i]) {
+        var plan = syncPlanDel('rs', i);
+        if(plan.count > 0 && !confirm('This course also exists in Registered Courses / Live Result. Delete it from all of them?')) return;
+        cur.courses.splice(i,1);
+        rsCalcSem(cur);
         rsSave();
+        syncApplyDel(plan);
         rsPaint(true);
     }
 }
@@ -682,15 +1122,18 @@ function rsAddSem(){
     RS.sems.push({name:n, top:'0.00', courses:[], tc:'0.00', sg:'0.00'});
     RS.sel = RS.sems.length - 1;
     rsSave();
+    syncAddSem('rs', n);
     rsPaint(true);
     if(el) el.value = '';
 }
 function rsDelSem(){
     if(RS.sems.length < 2){ alert('At least one semester is required.'); return; }
-    if(!confirm('Delete "'+rsCur().name+'"?')) return;
+    var nm = rsCur().name;
+    if(!confirm('Delete "'+nm+'"?\nIt will also be removed from Registered Courses and Live Result.')) return;
     RS.sems.splice(RS.sel, 1);
     RS.sel = 0;
     rsSave();
+    syncDelSem('rs', nm);
     rsPaint(true);
 }
 
@@ -706,7 +1149,7 @@ C('📅 Today\'s Routine – '+d,'')},
 live:function(){
     var L=['Attendance Percentage','Quiz 1','Quiz 2','Quiz 3','Quiz Average','Midterm','Midterm Improvement'];
     var cur = lvCur();
-    var opts = LV_STORE.sems.map(function(x,i){
+    var opts = semOrder(LV_STORE.sems).map(function(i){ var x = LV_STORE.sems[i];
         return '<option value="'+i+'"'+(i===LV_STORE.sel?' selected':'')+'>'+rsEsc(x.name)+'</option>';
     }).join('');
 
@@ -723,7 +1166,7 @@ live:function(){
 },
 course:function(){
     var cur = crCur();
-    var opts = CR_STORE.sems.map(function(x,i){
+    var opts = semOrder(CR_STORE.sems).map(function(i){ var x = CR_STORE.sems[i];
         return '<option value="'+i+'"'+(i===CR_STORE.sel?' selected':'')+'>'+rsEsc(x.name)+'</option>';
     }).join('');
 
@@ -739,7 +1182,7 @@ ledger:function(){
     ledgerFix();
     var f=function(t,v){return '<div class="fee"><div>'+t+'</div><div>'+v+'</div></div>'};
     var curSem = LEDGER_STORE.sems[LEDGER_STORE.sel] || {name:'Default', transactions:[]};
-    var semOpts = LEDGER_STORE.sems.map(function(s,i){
+    var semOpts = semOrder(LEDGER_STORE.sems).map(function(i){ var s = LEDGER_STORE.sems[i];
         return '<option value="'+i+'"'+(i===LEDGER_STORE.sel?' selected':'')+'>'+rsEsc(s.name)+'</option>';
     }).join('');
 
@@ -788,11 +1231,28 @@ ledger:function(){
 },
 results:function(){return '<div id="rsTop">'+rsTop()+'</div><div id="rsEd">'+rsEd()+'</div><div id="rsBody">'+rsBody()+'</div>'},
 calendar:function(){return '<div class="card"><div class="cal"><h2>📅 Academic Calendar</h2><select><option>Spring-2026 (BI)</option></select></div><div class="stats"><div style="background:#e8f0fe">Academic Year<b>2026</b></div><div style="background:#e9f8ef">Duration<b>January-June</b></div><div style="background:#f1eefc">Total Events<b>'+EV.length+'</b></div></div>'+T(['Event','Date'],EV.map(function(e){return'<tr><td>'+e[0]+'<small>'+e[0].toLowerCase().replace(/ /g,'-')+'</small></td><td>🕒 '+e[1]+'</td></tr>'}).join(''))+'</div>'},
-clearance:function(){var m=function(v){return v?'<span class="ok">✓</span>':'<span class="no">✕</span>'};return C('Registration/Exam Clearance',T(['SL','Semester','Registration','Mid-Term Exam','Final Exam'],CL.map(function(r,i){return'<tr><td>'+(i+1)+'</td><td>'+r[0]+'</td><td>'+m(r[1])+'</td><td>'+m(r[2])+'</td><td>'+m(r[3])+'</td></tr>'}).join('')))},
+clearance:function(){
+    clrFix();
+    var m = function(v){ return v ? '<span class="ok">✓</span>' : '<span class="no">✕</span>'; };
+    var tg = function(i,j,v){ return '<td><button style="background:none;border:1px solid #ccc;border-radius:8px;padding:6px 14px;cursor:pointer;font-size:16px" onclick="clrToggle('+i+','+j+')">'+m(v)+'</button></td>'; };
+    var ed = '';
+    if(CLR_ED){
+        var erows = clrOrder().map(function(i,p){
+            var r = CLR_STORE.rows[i];
+            return '<tr><td><b>#'+(p+1)+'</b></td><td><input class="rs-in" value="'+rsEsc(r[0])+'" oninput="clrName('+i+',this)"></td>'+tg(i,1,r[1])+tg(i,2,r[2])+tg(i,3,r[3])+'<td><button class="rs-x" onclick="clrDel('+i+')">✕</button></td></tr>';
+        }).join('');
+        ed = '<div class="card rs-ed"><h2>Review – Edit Clearance</h2>'+
+            '<div class="fld"><label>New semester name</label><input class="rs-in" id="clrNew" placeholder="e.g. Spring 2027 (271)"></div>'+
+            '<div class="rs-btns"><button class="btn" onclick="clrAdd()">＋ Add Semester</button></div>'+
+            '<p style="font-size:13px;color:#666;margin:8px 0">Tap a ✓ / ✕ to switch it.</p>'+
+            '<div class="tw"><table><thead><tr><th>SL</th><th>Semester</th><th>Registration</th><th>Mid-Term</th><th>Final</th><th>Action</th></tr></thead><tbody>'+erows+'</tbody></table></div>'+
+            '<div class="rs-btns" style="margin-top:12px"><button class="btn" style="background:#0d6efd" onclick="syncToCloud()">💾 Save to Cloud</button><button class="btn" style="background:#198754" onclick="CLR_ED=false;render(true)">Done</button></div></div>';
+    }
+    return ed + C('Registration/Exam Clearance', T(['SL','Semester','Registration','Mid-Term Exam','Final Exam'], clrOrder().map(function(i,p){ var r = CLR_STORE.rows[i]; return '<tr><td>'+(p+1)+'</td><td>'+rsEsc(r[0])+'</td><td>'+m(r[1])+'</td><td>'+m(r[2])+'</td><td>'+m(r[3])+'</td></tr>'; }).join('')));
+},
 routine:function(){return C('Routine',sem()+'<div class="day" style="margin-top:14px">'+['Saturday','Sunday','Monday','Tuesday','Wednesday','Thursday','Friday'].map(function(d){return'<h3>'+d+'</h3><p>No Classes on '+d+'</p>'}).join('')+'</div>')},
 teaching:function(){
-    var opts = '<label style="font-size:14px">Select Semester</label><select class="s" style="margin:8px 0"><option>Fall 2026, 263</option><option>Summer 2026, 262</option><option>Spring 2026, 261</option></select><button class="btn full">Search</button>';
-    return C('Teaching Evaluation', opts + T(['Submit Status','Course','Section','Teacher'])) + '<div style="text-align:right;margin-top:60px"><button class="rs-gear" aria-label="settings" onclick="rsPw()">⚙</button></div><div id="pwBox"></div>';
+    return C('Teaching Evaluation', teHtml()) + '<div style="text-align:right;margin-top:60px"><button class="rs-gear" aria-label="settings" onclick="rsPw()">⚙</button></div><div id="pwBox"></div>';
 },
 improve:function(){return '<h2 style="color:var(--pri)">Improvement Application</h2>'+E('No Improvement Available','There are currently no improvement applications available.')+C('Improvement Application List',T(['SL','Student Name','Student ID','Course Code','Course Title','Credit','Section','Type','Teacher','Status','Edit']))},
 convo:function(){return C('Convocation Apply','<div class="big">You are not eligible for Convocation !</div>')},
@@ -865,7 +1325,7 @@ function ledgerDelSem(){
 
 var CUR='dash';
 
-function render(){
+function render(keep){
     if(!IS_LOGGED_IN){ showLanding(); return; }
     var id = CUR;
     if(id==='logout'){ doLogout(); return; }
@@ -874,7 +1334,7 @@ function render(){
     if(appEl) appEl.innerHTML = f ? f() : C(TITLES[id]||'Section',E('Data not Found!!'));
     document.querySelectorAll('#side a[data-id]').forEach(function(a){ a.classList.toggle('on', a.dataset.id === id); });
     document.body.classList.remove('open');
-    window.scrollTo(0,0);
+    if(!keep) window.scrollTo(0,0);
 }
 
 function go(id){
