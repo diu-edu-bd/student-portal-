@@ -289,10 +289,10 @@ function syncNth(sem, codeIdx, cn, k){
     }
     return null;
 }
-function syncNewRow(t, code, title, credit, teacher){
+function syncNewRow(t, code, title, credit, teacher, section){
     var cr = syncFmt(t, 'credit', credit);
-    if(t === 'cr') return [code, title, cr, 'REGULAR', '', teacher || ''];
-    if(t === 'lv') return [code, title, cr, '', teacher || '', ["0%","0","0","0","0","0","0"]];
+    if(t === 'cr') return [code, title, cr, 'REGULAR', section || '', teacher || ''];
+    if(t === 'lv') return [code, title, cr, section || '', teacher || '', ["0%","0","0","0","0","0","0"]];
     return [code, title, cr, '', '0.00'];
 }
 var RS_AUTO = true;
@@ -497,36 +497,44 @@ function syncDelSem(src, name){
     }catch(e){ console.log('sync sem del error', e); }
 }
 /* one-click: make Live Result and Academic Result match Registered Courses */
-function syncAllFromCR(){
-    if(!confirm('Match Live Result and Academic Result with Registered Courses?\n(Adds missing courses and updates code, title, credit and teacher. Marks and grades are not touched.)')) return;
-    var added = 0, fixed = 0;
-    (CR_STORE.sems || []).forEach(function(cs){
-        if(!cs.courses || !cs.courses.length) return;
-        ['lv','rs'].forEach(function(t){
-            var sm = syncEnsureSem(t, cs.name), mm = SYNC_MAPS[t], seen = {};
-            cs.courses.forEach(function(c){
-                var cn = syncNorm(c[0]);
+function syncAllFrom(src){
+    var S = syncStores(), m = SYNC_MAPS[src];
+    if(!confirm('Scan every course and teacher in this section and add / update them in the other sections too, then save to the cloud?\n(Marks, grades and attendance are not touched.)')) return;
+    var added = 0, fixed = 0, scanned = 0;
+    (S[src].st.sems || []).forEach(function(ss){
+        if(!ss.courses || !ss.courses.length) return;
+        Object.keys(S).forEach(function(t){
+            if(t === src) return;
+            var sm = syncEnsureSem(t, ss.name), mm = SYNC_MAPS[t], seen = {};
+            ss.courses.forEach(function(c){
+                var cn = syncNorm(c[m.code]);
                 if(!cn) return;
                 var k = seen[cn] || 0; seen[cn] = k + 1;
                 var hit = syncNth(sm, mm.code, cn, k);
                 if(!hit){
-                    sm.courses.push(syncNewRow(t, c[0], c[1], c[2], c[5]));
+                    var sec = (src === 'cr') ? c[4] : (src === 'lv' ? c[3] : '');
+                    sm.courses.push(syncNewRow(t, c[m.code], c[m.title], c[m.credit], (m.teacher != null ? c[m.teacher] : ''), sec));
                     added++;
                 } else {
                     ['title','credit','teacher'].forEach(function(f){
-                        if(mm[f] == null) return;
-                        var v = syncFmt(t, f, c[SYNC_MAPS.cr[f]]);
+                        if(mm[f] == null || m[f] == null) return;
+                        var raw = c[m[f]];
+                        if(raw == null || String(raw).trim() === '') return;
+                        var v = syncFmt(t, f, raw);
                         if(hit.row[mm[f]] !== v){ hit.row[mm[f]] = v; fixed++; }
                     });
                 }
             });
             if(t === 'rs') rsCalcSem(sm);
         });
+        scanned += ss.courses.length;
     });
-    lvSave(); rsSave();
-    alert('Done. Added: ' + added + ' course(s), updated: ' + fixed + ' field(s).\nNow press "Save to Cloud".');
+    Object.keys(S).forEach(function(t){ S[t].save(); });
     render(true);
+    rsPaint(true);
+    syncToCloud('Scanned ' + scanned + ' course(s): added ' + added + ', updated ' + fixed + ' field(s) in the other sections.');
 }
+function syncAllFromCR(){ syncAllFrom('cr'); }
 
 /* --- Semester display order: newest on top, oldest at the bottom (by semester number like 251, 252 ... 263) --- */
 function semOrder(sems){
@@ -577,6 +585,104 @@ function clrAdd(){
     clrSave();
     clrPaint();
 }
+/* --- CONSISTENCY AUDIT (admin) --- */
+var AUDIT_LABEL = { cr:'Registered Courses', lv:'Live Result', rs:'Academic Result' };
+function auditNumEq(a, b){
+    var x = parseFloat(a), y = parseFloat(b);
+    if(!isNaN(x) && !isNaN(y)) return x === y;
+    return syncNorm(a) === syncNorm(b);
+}
+function auditData(){
+    var S = syncStores(), keys = [], names = {}, issues = [], checked = 0;
+    ['cr','lv','rs'].forEach(function(t){
+        (S[t].st.sems || []).forEach(function(sm){
+            var k = syncSemKey(sm.name);
+            if(!names.hasOwnProperty(k)){ names[k] = sm.name; keys.push(k); }
+        });
+    });
+    var ord = semOrder(keys.map(function(k){ return { name:names[k] }; }));
+    ord.forEach(function(oi){
+        var key = keys[oi], semName = names[key], final = teFinalDone(semName);
+        var entries = [], index = {};
+        ['cr','lv','rs'].forEach(function(t){
+            var sm = syncFindSem(S[t].st, key);
+            if(!sm) return;
+            var mm = SYNC_MAPS[t], seen = {};
+            (sm.courses || []).forEach(function(r){
+                var cn = syncNorm(r[mm.code]);
+                if(!cn){
+                    issues.push({ sem:semName, kind:'nocode', text:'A course in ' + AUDIT_LABEL[t] + ' has no course code (' + String(r[mm.title] || '') + ').' });
+                    return;
+                }
+                var n = seen[cn] || 0; seen[cn] = n + 1;
+                var id = cn + '#' + n;
+                if(!index[id]){ index[id] = { code:r[mm.code], rows:{} }; entries.push(index[id]); }
+                index[id].rows[t] = { row:r, m:mm };
+            });
+        });
+        entries.forEach(function(e){
+            checked++;
+            var have = [], miss = [];
+            ['cr','lv','rs'].forEach(function(t){
+                if(e.rows[t]) have.push(AUDIT_LABEL[t]);
+                else if(t === 'rs' && !final) { /* result is hidden until Final ✓: not an error */ }
+                else miss.push(AUDIT_LABEL[t]);
+            });
+            var any = e.rows.cr || e.rows.lv || e.rows.rs;
+            var title = any.row[any.m.title] || '';
+            if(miss.length){
+                issues.push({ sem:semName, kind:'missing', code:e.code, title:title, text:'Only in ' + have.join(' + ') + ' — missing in ' + miss.join(' + ') + '.' });
+            }
+            var present = ['cr','lv','rs'].filter(function(t){ return e.rows[t]; });
+            if(present.length > 1){
+                var diffs = [];
+                ['title','credit','teacher'].forEach(function(f){
+                    var vals = [];
+                    present.forEach(function(t){
+                        var mm = e.rows[t].m;
+                        if(mm[f] == null) return;
+                        vals.push({ t:t, v:e.rows[t].row[mm[f]] });
+                    });
+                    if(vals.length < 2) return;
+                    var base = vals[0], bad = false;
+                    vals.forEach(function(x){
+                        var same = (f === 'credit') ? auditNumEq(base.v, x.v) : (syncNorm(base.v) === syncNorm(x.v));
+                        if(!same) bad = true;
+                    });
+                    if(bad){
+                        diffs.push((f === 'title' ? 'Title' : (f === 'credit' ? 'Credit' : 'Teacher')) + ': ' + vals.map(function(x){ return '"' + String(x.v == null ? '' : x.v) + '" (' + AUDIT_LABEL[x.t] + ')'; }).join(' vs '));
+                    }
+                });
+                if(diffs.length) issues.push({ sem:semName, kind:'diff', code:e.code, title:title, text:diffs.join('; ') });
+            }
+        });
+    });
+    return { issues:issues, checked:checked };
+}
+function auditHtml(){
+    if(!RS_UNL){
+        return C('Consistency Check', E('Admin only', 'Open the ⚙ settings on the Teaching Evaluation page and enter the password.'));
+    }
+    var r = auditData(), bySem = {}, order = [];
+    r.issues.forEach(function(x){ if(!bySem[x.sem]){ bySem[x.sem] = []; order.push(x.sem); } bySem[x.sem].push(x); });
+    var head = r.issues.length
+        ? '<div style="background:#fff3cd;border:1px solid #ffe08a;border-radius:10px;padding:12px;font-size:16px">⚠ <b>'+r.issues.length+' problem(s)</b> found in '+r.checked+' course entries.</div>'
+        : '<div style="background:#d1e7dd;border:1px solid #a3cfbb;border-radius:10px;padding:12px;font-size:16px">✅ <b>Everything matches.</b> '+r.checked+' course entries checked across Registered Courses, Live Result and Academic Result.</div>';
+    var list = order.map(function(sem){
+        return '<h3 style="margin:16px 0 6px;font-size:16px">'+rsEsc(sem)+'</h3>' + bySem[sem].map(function(x){
+            var icon = x.kind === 'missing' ? '❌' : (x.kind === 'diff' ? '⚠️' : '❓');
+            return '<div style="border-left:4px solid '+(x.kind === 'missing' ? '#dc3545' : '#ffc107')+';padding:6px 10px;margin:6px 0;background:#fafafa;border-radius:6px;font-size:14px;line-height:1.5">'+icon+' <b>'+rsEsc(x.code || '')+'</b>'+(x.title ? ' — '+rsEsc(x.title) : '')+'<br>'+rsEsc(x.text)+'</div>';
+        }).join('');
+    }).join('');
+    var fix = r.issues.length
+        ? '<p style="font-size:14px;margin:14px 0 6px">Fix by copying one section to the others (also saves to the cloud):</p>'
+          + '<div class="rs-btns" style="flex-direction:column;gap:8px"><button class="btn full" onclick="syncAllFrom(\'cr\')">🔄 Use Registered Courses as the master</button><button class="btn full" style="background:#198754" onclick="syncAllFrom(\'lv\')">🔄 Use Live Result as the master</button><button class="btn full" style="background:#0d6efd" onclick="syncAllFrom(\'rs\')">🔄 Use Academic Result as the master</button></div>'
+          + '<p style="font-size:12px;color:#777;margin-top:8px">Copying adds missing courses and updates title, credit and teacher. It never deletes anything, so remove extra courses by hand.</p>'
+        : '';
+    var foot = '<p style="font-size:12px;color:#777;margin-top:12px">Academic Result is only expected for semesters whose Final Exam ✓ is set in Clearance.</p>';
+    return C('🔍 Consistency Check', head + list + fix + foot + '<div class="rs-btns" style="margin-top:14px"><button class="btn" style="background:#8a8fa8" onclick="render(true)">↻ Scan again</button><button class="btn" style="background:#6f42c1" onclick="go(\'teaching\')">← Back</button></div>');
+}
+
 /* --- TEACHING EVALUATION (read-only, built from Registered Courses + Clearance) --- */
 var TE_SEL = -1;
 function teFinalDone(semName){
@@ -638,6 +744,7 @@ function loadCloudData(){
                 CLOUD_LOADED = true;
                 if(docSnap.exists()){
                     var cloudData = docSnap.data();
+                    if(cloudData && cloudData.pwHash) accSetHash(cloudData.pwHash);
                     if(cloudData && cloudData.payload){
                         try {
                             var parsed = JSON.parse(cloudData.payload);
@@ -658,7 +765,7 @@ function loadCloudData(){
     }catch(e){console.log('Cloud load error', e);}
 }
 
-async function syncToCloud(){
+async function syncToCloud(extra){
     try{
         if(!CLOUD_LOADED){
             alert("Cloud data is still loading. Please wait a moment and try again.");
@@ -677,12 +784,12 @@ async function syncToCloud(){
 
             await window.fbSetDoc(window.fbDoc(window.fbDb, "portalData", "mainStore"), {
                 payload: safePayload
-            }, { merge: false });
+            }, { merge: true });
 
             // লোকাল স্টোরেজ আপডেট
             lvSave(); rsSave(); crSave(); ledgerSave(); clrSave();
 
-            alert("Data successfully saved to Firebase!");
+            alert((typeof extra === "string" && extra ? extra + "\n" : "") + "Data successfully saved to Firebase!");
         } else {
             alert("Firebase DB error. Check console.");
         }
@@ -792,7 +899,7 @@ function crEdRender(){
     '<div class="rs-btns"><button class="btn" onclick="crAddSem()">＋ Add Semester</button><button class="rs-x" onclick="crDelSem()">Delete this semester</button></div>'+
     '<div class="fld"><label>Semester name (selected)</label><input class="rs-in" value="'+rsEsc(cur.name)+'" oninput="crSetName(this)"></div>'+
     '<div class="tw"><table><thead><tr><th>SL</th><th>Code</th><th>Title</th><th>Cr</th><th>Type</th><th>Sec</th><th>Teacher</th><th>Action</th></tr></thead><tbody>'+rows+'</tbody></table></div>'+
-    '<div class="rs-btns" style="margin-top:12px"><button class="btn" onclick="crAddRow()">＋ Add Course</button><button class="btn" style="background:#0d6efd" onclick="syncToCloud()">💾 Save to Cloud</button><button class="btn" style="background:#6f42c1" onclick="syncAllFromCR()">🔄 Sync All to Live &amp; Academic</button><button class="btn" style="background:#198754" onclick="CR_ED=false;render()">Done</button></div></div>';
+    '<div class="rs-btns" style="margin-top:12px"><button class="btn" onclick="crAddRow()">＋ Add Course</button><button class="btn" style="background:#0d6efd" onclick="syncToCloud()">💾 Save to Cloud</button><button class="btn" style="background:#6f42c1" onclick="syncAllFrom(\'cr\')">🔄 Scan &amp; Sync All</button><button class="btn" style="background:#198754" onclick="CR_ED=false;render()">Done</button></div></div>';
 }
 
 function T(h,rows,empty){return '<div class="tw"><table><thead><tr>'+h.map(function(x){return'<th>'+x+'</th>'}).join('')+'</tr></thead><tbody>'+(rows||'')+'</tbody></table>'+(empty?'<div class="empty">'+empty+'</div>':'')+'</div>'}
@@ -947,7 +1054,7 @@ function lvEdRender(){
     '<div class="rs-btns"><button class="btn" onclick="lvAddSem()">＋ Add Semester</button><button class="rs-x" onclick="lvDelSem()">Delete this semester</button></div>'+
     '<div class="fld"><label>Semester name (selected)</label><input class="rs-in" value="'+rsEsc(cur.name)+'" oninput="lvSetName(this)"></div>'+
     '<div class="tw"><table><thead><tr><th>SL</th><th>Code</th><th>Title</th><th>Cr</th><th>Sec</th><th>Teacher</th><th>Attendance & Marks Details</th><th>Action</th></tr></thead><tbody>'+rows+'</tbody></table></div>'+
-    '<div class="rs-btns" style="margin-top:12px"><button class="btn" onclick="lvAddRow()">＋ Add Course</button><button class="btn" style="background:#0d6efd" onclick="syncToCloud()">💾 Save to Cloud</button><button class="btn" style="background:#198754" onclick="LV_ED=false;render()">Done</button></div></div>';
+    '<div class="rs-btns" style="margin-top:12px"><button class="btn" onclick="lvAddRow()">＋ Add Course</button><button class="btn" style="background:#0d6efd" onclick="syncToCloud()">💾 Save to Cloud</button><button class="btn" style="background:#6f42c1" onclick="syncAllFrom(\'lv\')">🔄 Scan &amp; Sync All</button><button class="btn" style="background:#198754" onclick="LV_ED=false;render()">Done</button></div></div>';
 }
 
 /* --- ACADEMIC RESULTS STORE & EDIT LOGIC --- */
@@ -988,13 +1095,36 @@ function rsCur(){
     if(RS.sel < 0 || RS.sel >= RS.sems.length) RS.sel = 0;
     return RS.sems[RS.sel];
 }
+function rsVisible(i){
+    var x = RS.sems && RS.sems[i];
+    return !!x && teFinalDone(x.name);
+}
+function rsEnsureSel(){
+    if(!RS.sems || !RS.sems.length || RS_ED) return;
+    if(rsVisible(RS.sel)) return;
+    var ord = semOrder(RS.sems);
+    for(var n=0;n<ord.length;n++){
+        if(rsVisible(ord[n])){ RS.sel = ord[n]; return; }
+    }
+}
 function rsTop(){
-    var o = semOrder(RS.sems).map(function(i){ var x = RS.sems[i];
-        return '<option value="'+i+'"'+(i===RS.sel?' selected':'')+'>'+rsEsc(x.name || 'Unnamed')+'</option>';
+    rsEnsureSel();
+    var o = semOrder(RS.sems).filter(function(i){ return RS_ED || rsVisible(i); }).map(function(i){ var x = RS.sems[i];
+        return '<option value="'+i+'"'+(i===RS.sel?' selected':'')+'>'+rsEsc(x.name || 'Unnamed')+((RS_ED && !rsVisible(i)) ? ' 🔒 (hidden)' : '')+'</option>';
     }).join('');
+    if(!o) o = '<option value="-1">No result available</option>';
     return '<div class="card"><div class="rs-title"><h2>Academic Result</h2></div><label class="rs-lbl">Select Semester</label><select class="rs-sel" id="rsSel">'+o+'</select><button class="btn full" onclick="rsSearch()">Search</button></div>';
 }
 function rsBody(){
+    rsEnsureSel();
+    var hidden = !rsVisible(RS.sel);
+    if(hidden && !RS_ED){
+        return '<div class="card">'+E('Result not published yet','Your Academic Result for a semester appears here after its Final Exam clearance is done.')+'</div>';
+    }
+    var note = (hidden && RS_ED) ? '<div style="background:#fff3cd;border:1px solid #ffe08a;border-radius:10px;padding:10px 12px;margin-bottom:12px;font-size:14px">🔒 Students cannot see this semester yet. It appears after the Final Exam ✓ is set in Clearance.</div>' : '';
+    return note + rsBodyFull();
+}
+function rsBodyFull(){
     var s = rsCur();
     var rows = (s.courses || []).map(function(c,i){
         return '<tr><td>'+(i+1)+'</td><td>'+rsEsc(c[0])+'</td><td>'+rsEsc(c[1])+'</td><td>'+rsEsc(c[2])+'</td><td>'+rsEsc(c[3])+'</td><td>'+rsEsc(c[4])+'</td></tr>';
@@ -1022,7 +1152,7 @@ function rsEd(){
     +'<div class="fld"><label>Semester name (selected)</label><input class="rs-in" value="'+rsEsc(s.name)+'" oninput="rsSet(\'name\',this.value)"></div>'
     +'<div class="fld"><label>SGPA of '+rsEsc(s.name)+' (top line)</label><input class="rs-in" id="rsInTop" value="'+rsEsc(s.sg)+'" oninput="rsSet(\'top\',this.value)"></div>'
     +'<div class="tw"><table><thead><tr><th>SL</th><th>Course Code</th><th>Course Title</th><th>Credit</th><th>Grade</th><th>Grade Point</th><th></th></tr></thead><tbody>'+rows+'</tbody></table></div>'
-    +'<div class="rs-btns"><button class="btn" onclick="rsAddRow()">＋ Add Course</button><button class="btn" style="background:#0d6efd" onclick="syncToCloud()">💾 Save to Cloud</button></div>'
+    +'<div class="rs-btns"><button class="btn" onclick="rsAddRow()">＋ Add Course</button><button class="btn" style="background:#6f42c1" onclick="syncAllFrom(\'rs\')">🔄 Scan &amp; Sync All</button><button class="btn" style="background:#0d6efd" onclick="syncToCloud()">💾 Save to Cloud</button></div>'
     +'<div id="rsCalcBox">'+rsCalcHtml()+'</div><div class="g2"><div class="fld"><label>Total Credit</label><input class="rs-in" id="rsInTc" value="'+rsEsc(s.tc)+'" oninput="rsSet(\'tc\',this.value)"></div><div class="fld"><label>SGPA (table)</label><input class="rs-in" id="rsInSg" value="'+rsEsc(s.sg)+'" oninput="rsSet(\'sg\',this.value)"></div></div>'
     +'<button class="btn full" onclick="rsToggle()">Done</button></div>';
 }
@@ -1046,18 +1176,20 @@ function rsToggle(){
     rsPaint(true);
 }
 function rsPw(){
-    document.getElementById('pwBox').innerHTML='<div class="pw-ov"><div class="pw-box"><h3>Settings / Admin Options</h3><input class="rs-in" id="pwIn" type="password" placeholder="Enter password" autocomplete="off" onkeydown="if(event.key===\'Enter\')rsUnlock()"><div class="si-err" id="pwErr" style="margin:0 0 10px">Wrong password.</div><div class="rs-btns" style="margin:0"><button class="btn" onclick="rsUnlock()">OK</button><button class="btn" style="background:#8a8fa8" onclick="rsPwClose()">Cancel</button></div></div></div>';
+    document.getElementById('pwBox').innerHTML='<div class="pw-ov"><div class="pw-box"><h3>Forgot Password</h3><input class="rs-in" id="pwIn" type="password" placeholder="Write new password" autocomplete="off" onkeydown="if(event.key===\'Enter\')rsUnlock()"><div class="si-err" id="pwErr" style="margin:0 0 10px">Wrong password.</div><div class="rs-btns" style="margin:0"><button class="btn" onclick="rsUnlock()">OK</button><button class="btn" style="background:#8a8fa8" onclick="rsPwClose()">Cancel</button></div></div></div>';
     var i = document.getElementById('pwIn'); if(i) i.focus();
 }
 function rsPwClose(){
     var b = document.getElementById('pwBox'); if(b) b.innerHTML='';
 }
 function rsUnlock(){
-    var v = String(document.getElementById('pwIn').value||'').toLowerCase().replace(/\s+/g,'');
+    var rawPw = String(document.getElementById('pwIn').value||'');
+    var v = rawPw.toLowerCase().replace(/\s+/g,'');
+    if(v !== RS_PW && rawPw && accCheck(rawPw)){ accShowChange(); return; }
     if(v === RS_PW){
         RS_UNL = true;
         try{ localStorage.setItem('diu_rs_unlock','1'); }catch(e){}
-        document.getElementById('pwBox').innerHTML='<div class="pw-ov"><div class="pw-box"><h3>Select Option to Edit</h3><div class="rs-btns" style="flex-direction:column;gap:10px"><button class="btn full" onclick="rsPwClose();go(\'results\');RS_ED=true;rsPaint(true)">✏️ Edit Academic Result</button><button class="btn full" style="background:#198754" onclick="rsPwClose();go(\'live\');LV_ED=true;render()">✏️ Edit Live Results</button><button class="btn full" style="background:#0d6efd" onclick="rsPwClose();go(\'course\');CR_ED=true;render()">✏️ Edit Registered Courses</button><button class="btn full" style="background:#ffc107;color:#000" onclick="rsPwClose();go(\'ledger\');LEDGER_ED=true;render()">✏️ Edit Payment Ledger</button><button class="btn full" style="background:#6f42c1" onclick="rsPwClose();go(\'clearance\');CLR_ED=true;render()">✏️ Edit Clearance</button><button class="btn full" style="background:#8a8fa8" onclick="rsPwClose()">Cancel</button></div></div></div>';
+        document.getElementById('pwBox').innerHTML='<div class="pw-ov"><div class="pw-box"><h3>Select Option to Edit</h3><div class="rs-btns" style="flex-direction:column;gap:10px"><button class="btn full" onclick="rsPwClose();go(\'results\');RS_ED=true;rsPaint(true)">✏️ Edit Academic Result</button><button class="btn full" style="background:#198754" onclick="rsPwClose();go(\'live\');LV_ED=true;render()">✏️ Edit Live Results</button><button class="btn full" style="background:#0d6efd" onclick="rsPwClose();go(\'course\');CR_ED=true;render()">✏️ Edit Registered Courses</button><button class="btn full" style="background:#ffc107;color:#000" onclick="rsPwClose();go(\'ledger\');LEDGER_ED=true;render()">✏️ Edit Payment Ledger</button><button class="btn full" style="background:#6f42c1" onclick="rsPwClose();go(\'clearance\');CLR_ED=true;render()">✏️ Edit Clearance</button><button class="btn full" style="background:#fd7e14" onclick="rsPwClose();go(\'audit\')">🔍 Check Consistency</button><button class="btn full" style="background:#8a8fa8" onclick="rsPwClose()">Cancel</button></div></div></div>';
     } else {
         var err = document.getElementById('pwErr');
         if(err) err.style.display = 'block';
@@ -1254,6 +1386,7 @@ routine:function(){return C('Routine',sem()+'<div class="day" style="margin-top:
 teaching:function(){
     return C('Teaching Evaluation', teHtml()) + '<div style="text-align:right;margin-top:60px"><button class="rs-gear" aria-label="settings" onclick="rsPw()">⚙</button></div><div id="pwBox"></div>';
 },
+audit:function(){ return auditHtml(); },
 improve:function(){return '<h2 style="color:var(--pri)">Improvement Application</h2>'+E('No Improvement Available','There are currently no improvement applications available.')+C('Improvement Application List',T(['SL','Student Name','Student ID','Course Code','Course Title','Credit','Section','Type','Teacher','Status','Edit']))},
 convo:function(){return C('Convocation Apply','<div class="big">You are not eligible for Convocation !</div>')},
 waiver:function(){return C('🎓 Semester Waiver',E('No Semester Waiver','You have no Semester Waiver'))+C('🎓 Fixed Waiver',E('No Fixed Waiver Found','You have no fixed waiver'))},
@@ -1345,6 +1478,107 @@ function go(id){
 }
 
 var APP_READY=false, CREDS={id:'251-35-518',pw:'anikanik'};
+/* --- ACCOUNT PASSWORD (changeable; stored as a SHA-256 hash, shared through the cloud) --- */
+var ACC_K = [], ACC_H = [];
+(function(){
+    var p = 2, n = 0;
+    function isP(x){ for(var i=2;i*i<=x;i++){ if(x % i === 0) return false; } return true; }
+    while(n < 64){
+        if(isP(p)){
+            if(n < 8) ACC_H[n] = ((Math.pow(p, 1/2) % 1) * 4294967296) | 0;
+            ACC_K[n] = ((Math.pow(p, 1/3) % 1) * 4294967296) | 0;
+            n++;
+        }
+        p++;
+    }
+})();
+function accSha256(str){
+    function rr(n, x){ return (x >>> n) | (x << (32 - n)); }
+    var K = ACC_K, H = ACC_H.slice(), u = unescape(encodeURIComponent(String(str))), b = [], i;
+    for(i=0;i<u.length;i++) b.push(u.charCodeAt(i) & 255);
+    var bitLen = b.length * 8;
+    b.push(0x80);
+    while(b.length % 64 !== 56) b.push(0);
+    var hi = Math.floor(bitLen / 4294967296), lo = bitLen >>> 0;
+    b.push((hi>>>24)&255, (hi>>>16)&255, (hi>>>8)&255, hi&255, (lo>>>24)&255, (lo>>>16)&255, (lo>>>8)&255, lo&255);
+    var w = new Array(64);
+    for(var o=0;o<b.length;o+=64){
+        for(i=0;i<16;i++) w[i] = (b[o+4*i]<<24) | (b[o+4*i+1]<<16) | (b[o+4*i+2]<<8) | b[o+4*i+3];
+        for(i=16;i<64;i++){
+            var s0 = rr(7,w[i-15]) ^ rr(18,w[i-15]) ^ (w[i-15]>>>3);
+            var s1 = rr(17,w[i-2]) ^ rr(19,w[i-2]) ^ (w[i-2]>>>10);
+            w[i] = (w[i-16] + s0 + w[i-7] + s1) | 0;
+        }
+        var a=H[0], bb=H[1], c=H[2], d=H[3], e=H[4], f=H[5], g=H[6], h=H[7];
+        for(i=0;i<64;i++){
+            var S1 = rr(6,e) ^ rr(11,e) ^ rr(25,e);
+            var ch = (e & f) ^ (~e & g);
+            var t1 = (h + S1 + ch + K[i] + w[i]) | 0;
+            var S0 = rr(2,a) ^ rr(13,a) ^ rr(22,a);
+            var mj = (a & bb) ^ (a & c) ^ (bb & c);
+            var t2 = (S0 + mj) | 0;
+            h = g; g = f; f = e; e = (d + t1) | 0; d = c; c = bb; bb = a; a = (t1 + t2) | 0;
+        }
+        H[0]=(H[0]+a)|0; H[1]=(H[1]+bb)|0; H[2]=(H[2]+c)|0; H[3]=(H[3]+d)|0;
+        H[4]=(H[4]+e)|0; H[5]=(H[5]+f)|0; H[6]=(H[6]+g)|0; H[7]=(H[7]+h)|0;
+    }
+    return H.map(function(x){ return ('00000000' + (x>>>0).toString(16)).slice(-8); }).join('');
+}
+var ACC_HASH = null, ACC_LOADED = false;
+try{ ACC_HASH = localStorage.getItem('diu_acc_hash') || null; }catch(e){}
+function accHash(pw){ return accSha256('diu-portal:' + pw); }
+function accCheck(pw){
+    pw = String(pw == null ? '' : pw);
+    if(!pw) return false;
+    return ACC_HASH ? accHash(pw) === ACC_HASH : pw === CREDS.pw;
+}
+function accSetHash(h){
+    if(!h) return;
+    ACC_HASH = h;
+    try{ localStorage.setItem('diu_acc_hash', h); }catch(e){}
+}
+function accLoadCloud(){
+    if(!window.fbReady){ window.addEventListener('fbready', accLoadCloud, { once: true }); return; }
+    try{
+        window.fbGetDoc(window.fbDoc(window.fbDb, "portalData", "mainStore")).then(function(snap){
+            if(snap.exists()){ var d = snap.data(); if(d && d.pwHash) accSetHash(d.pwHash); }
+            ACC_LOADED = true;
+        }).catch(function(){ ACC_LOADED = true; });
+    }catch(e){ ACC_LOADED = true; }
+}
+function accWait(ms){
+    return new Promise(function(res){
+        var t = 0;
+        (function chk(){ if(ACC_LOADED || t >= ms) return res(); t += 100; setTimeout(chk, 100); })();
+    });
+}
+function accShowChange(){
+    document.getElementById('pwBox').innerHTML = '<div class="pw-ov"><div class="pw-box"><h3>Change Password</h3>'
+    + '<input class="rs-in" id="accNew" type="password" placeholder="New password" autocomplete="new-password" style="margin-bottom:10px">'
+    + '<input class="rs-in" id="accNew2" type="password" placeholder="Confirm new password" autocomplete="new-password" onkeydown="if(event.key===\'Enter\')accSave()">'
+    + '<div class="si-err" id="accErr" style="margin:10px 0"></div>'
+    + '<div class="rs-btns" style="margin:0"><button class="btn" onclick="accSave()">Save</button><button class="btn" style="background:#8a8fa8" onclick="rsPwClose()">Cancel</button></div></div></div>';
+    var i = document.getElementById('accNew'); if(i) i.focus();
+}
+async function accSave(){
+    var a = String(document.getElementById('accNew').value || ''), b = String(document.getElementById('accNew2').value || '');
+    var err = document.getElementById('accErr');
+    function bad(m){ if(err){ err.textContent = m; err.style.display = 'block'; } }
+    if(a.length < 6){ bad('Password must be at least 6 characters.'); return; }
+    if(a !== b){ bad('Passwords do not match.'); return; }
+    if(a.toLowerCase().replace(/\s+/g,'') === RS_PW){ bad('Please choose a different password.'); return; }
+    accSetHash(accHash(a));
+    var cloudOk = false;
+    try{
+        if(window.fbReady && window.fbDb && window.fbSetDoc){
+            await window.fbSetDoc(window.fbDoc(window.fbDb, "portalData", "mainStore"), { pwHash: ACC_HASH }, { merge: true });
+            cloudOk = true;
+        }
+    }catch(e){ console.error('Password cloud save error', e); }
+    rsPwClose();
+    alert(cloudOk ? 'Password changed. Use the new password the next time you sign in.' : 'Password changed on this device only (cloud save failed). Open this page again when online and change it once more.');
+}
+accLoadCloud();
 
 function showLanding(){
     IS_LOGGED_IN = false;
@@ -1363,10 +1597,15 @@ function showSignin(){
     document.getElementById('siPw').value = '';
 }
 
-function doLogin(){
+async function doLogin(){
     var idv = (document.getElementById('siId').value||'').trim();
     var pwv = document.getElementById('siPw').value||'';
-    if(idv === CREDS.id && pwv === CREDS.pw){
+    var ok = (idv === CREDS.id && accCheck(pwv));
+    if(!ok && idv === CREDS.id && !ACC_LOADED){
+        await accWait(3000);
+        ok = accCheck(pwv);
+    }
+    if(ok){
         IS_LOGGED_IN = true;
         try{ sessionStorage.setItem('diu_is_logged_in', '1'); }catch(e){}
         
