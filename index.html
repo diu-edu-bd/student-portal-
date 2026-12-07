@@ -110,10 +110,37 @@ body.open #side{transform:none}body.open #ov{display:block}
 .pw-ov{position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:50;display:flex;align-items:center;justify-content:center;padding:16px}
 .pw-box{background:var(--card);color:var(--ink);border-radius:6px;padding:20px;width:100%;max-width:320px;box-shadow:0 4px 18px rgba(0,0,0,.25)}
 .pw-box h3{margin:0 0 12px;font-size:16px}.pw-box .rs-in{margin-bottom:10px}
+.gear-fixed{position:fixed;right:10px;bottom:calc(8px + env(safe-area-inset-bottom,0px));z-index:25;background:none;border:0;font-size:15px;line-height:1;opacity:.35;cursor:pointer;padding:8px;color:var(--ink)}
+#mtwrap{position:fixed;inset:0;z-index:20;background:var(--bg);display:flex;flex-direction:column;align-items:center;justify-content:space-between;padding:calc(36px + env(safe-area-inset-top,0px)) 24px calc(40px + env(safe-area-inset-bottom,0px));text-align:center;overflow:auto}
+#mtwrap .mt-top img{max-width:min(300px,80vw);height:auto;display:block;margin:0 auto}
+#mtwrap .mt-mid{max-width:520px}
+#mtwrap .mt-icon{font-size:54px;margin-bottom:10px}
+#mtwrap h1{font-size:30px;line-height:1.25;margin:0 0 14px;color:var(--ink)}
+#mtwrap p{font-size:16px;line-height:1.6;color:var(--muted);margin:0}
+#mtwrap .mt-foot{font-size:14px;color:var(--muted)}
+#app.pg-in{animation:pgin .28s ease}
+@keyframes pgin{from{opacity:0}to{opacity:1}}
+@media (prefers-reduced-motion:reduce){#app.pg-in{animation:none}}
+.pub-hdr{position:relative;display:flex;align-items:center;justify-content:space-between;padding:12px 16px;background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.08);z-index:5}
+.pub-hdr img{height:44px;width:auto;display:block}
+.pub-ham{font-size:28px;line-height:1;background:none;border:0;cursor:pointer;padding:4px 8px;color:#000}
+.pub-dd{position:absolute;top:100%;left:0;right:0;background:#fff;box-shadow:0 6px 16px rgba(0,0,0,.12);z-index:30}
+.pub-dd a{display:block;padding:16px 20px;border-bottom:1px solid #eee;color:var(--ink);font-size:16px;cursor:pointer;text-decoration:none}
+.pub-dd a.na{color:#aaa;cursor:default}
+.pub-dd a.na small{display:block;font-size:12px;color:#bbb;margin-top:2px}
 </style>
 </head>
 <body>
+<div id="mtwrap" style="display:none">
+<div class="mt-top"><img src="logo.png" alt="Daffodil International University"></div>
+<div class="mt-mid"><div class="mt-icon">🛠️</div><h1>Website Under Maintenance</h1><p>We sincerely apologize for the temporary inconvenience. Our team is working hard to bring the portal back as soon as possible. Please check back shortly.</p></div>
+<div class="mt-foot">Developed by Daffodil International University</div>
+</div>
+<div id="pwBox"></div>
+<button id="gearBtn" class="gear-fixed" aria-label="settings" onclick="rsPw()">⚙</button>
 <div id="authwrap">
+<div class="pub-hdr"><img src="logo.png" alt="DIU Logo"><button class="pub-ham" aria-label="menu" onclick="pubMenu()">☰</button>
+<div class="pub-dd" id="pubDd" style="display:none"><a onclick="pubHome()">Home</a><a class="na">Student Application<small>Not available</small></a><a class="na">DIU Smart Proctor<small>Not available</small></a></div></div>
 <div id="landing" class="landing">
 <div class="login-logo"><img src="logo.png" alt="DIU Logo"></div>
 <h1>Student Portal</h1>
@@ -1206,7 +1233,7 @@ function rsUnlock(){
     if(v === RS_PW){
         RS_UNL = true;
         try{ localStorage.setItem('diu_rs_unlock','1'); }catch(e){}
-        document.getElementById('pwBox').innerHTML='<div class="pw-ov"><div class="pw-box"><h3>Select Option to Edit</h3><div class="rs-btns" style="flex-direction:column;gap:10px"><button class="btn full" onclick="rsPwClose();go(\'results\');RS_ED=true;rsPaint(true)">✏️ Edit Academic Result</button><button class="btn full" style="background:#198754" onclick="rsPwClose();go(\'live\');LV_ED=true;render()">✏️ Edit Live Results</button><button class="btn full" style="background:#0d6efd" onclick="rsPwClose();go(\'course\');CR_ED=true;render()">✏️ Edit Registered Courses</button><button class="btn full" style="background:#ffc107;color:#000" onclick="rsPwClose();go(\'ledger\');LEDGER_ED=true;render()">✏️ Edit Payment Ledger</button><button class="btn full" style="background:#6f42c1" onclick="rsPwClose();go(\'clearance\');CLR_ED=true;render()">✏️ Edit Clearance</button><button class="btn full" style="background:#fd7e14" onclick="rsPwClose();go(\'audit\')">🔍 Check Consistency</button><button class="btn full" style="background:#8a8fa8" onclick="rsPwClose()">Cancel</button></div></div></div>';
+        document.getElementById('pwBox').innerHTML='<div class="pw-ov"><div class="pw-box"><h3>Select Option to Edit</h3><div class="rs-btns" style="flex-direction:column;gap:10px"><button class="btn full" onclick="rsPwClose();goAdmin(\'results\');RS_ED=true;rsPaint(true)">✏️ Edit Academic Result</button><button class="btn full" style="background:#198754" onclick="rsPwClose();goAdmin(\'live\');LV_ED=true;render()">✏️ Edit Live Results</button><button class="btn full" style="background:#0d6efd" onclick="rsPwClose();goAdmin(\'course\');CR_ED=true;render()">✏️ Edit Registered Courses</button><button class="btn full" style="background:#ffc107;color:#000" onclick="rsPwClose();goAdmin(\'ledger\');LEDGER_ED=true;render()">✏️ Edit Payment Ledger</button><button class="btn full" style="background:#6f42c1" onclick="rsPwClose();goAdmin(\'clearance\');CLR_ED=true;render()">✏️ Edit Clearance</button><button class="btn full" style="background:#fd7e14" onclick="rsPwClose();goAdmin(\'audit\')">🔍 Check Consistency</button><button class="btn full" style="background:#dc3545" onclick="rsSitePanel()">🌐 Site Mode</button><button class="btn full" style="background:#8a8fa8" onclick="rsPwClose()">Cancel</button></div></div></div>';
     } else {
         var err = document.getElementById('pwErr');
         if(err) err.style.display = 'block';
@@ -1401,7 +1428,7 @@ clearance:function(){
 },
 routine:function(){return C('Routine',sem()+'<div class="day" style="margin-top:14px">'+['Saturday','Sunday','Monday','Tuesday','Wednesday','Thursday','Friday'].map(function(d){return'<h3>'+d+'</h3><p>No Classes on '+d+'</p>'}).join('')+'</div>')},
 teaching:function(){
-    return C('Teaching Evaluation', teHtml()) + '<div style="text-align:right;margin-top:60px"><button class="rs-gear" aria-label="settings" onclick="rsPw()">⚙</button></div><div id="pwBox"></div>';
+    return C('Teaching Evaluation', teHtml());
 },
 audit:function(){ return auditHtml(); },
 improve:function(){return '<h2 style="color:var(--pri)">Improvement Application</h2>'+E('No Improvement Available','There are currently no improvement applications available.')+C('Improvement Application List',T(['SL','Student Name','Student ID','Course Code','Course Title','Credit','Section','Type','Teacher','Status','Edit']))},
@@ -1478,6 +1505,10 @@ var CUR='dash';
 function render(keep){
     if(!IS_LOGGED_IN){ showLanding(); return; }
     var id = CUR;
+    if(SITE_MODE === 'results' && id !== 'results' && id !== 'teaching' && id !== SITE_BYPASS){
+        id = CUR = 'results';
+        try{ history.replaceState(null, '', '#results'); }catch(e){}
+    }
     if(id==='logout'){ doLogout(); return; }
     var f = V[id];
     var appEl = document.getElementById('app');
@@ -1489,12 +1520,86 @@ function render(keep){
 
 function go(id){
     if(!IS_LOGGED_IN){ showLanding(); return; }
+    if(id !== SITE_BYPASS) SITE_BYPASS = '';
     CUR = id;
     try{ location.hash = id; }catch(e){}
     render();
 }
 
+/* --- page switch with a short, natural delay (no loading screen) --- */
+var NAV_TIMER = null;
+function goSlow(id){
+    document.body.classList.remove('open');
+    if(id === 'logout'){ go(id); return; }
+    if(NAV_TIMER) clearTimeout(NAV_TIMER);
+    var ms = 300 + Math.floor(Math.random() * 350);
+    NAV_TIMER = setTimeout(function(){
+        NAV_TIMER = null;
+        go(id);
+        var a = document.getElementById('app');
+        if(a){ a.classList.remove('pg-in'); void a.offsetWidth; a.classList.add('pg-in'); }
+    }, ms);
+}
 var APP_READY=false, CREDS={id:'251-35-518',pw:'anikanik'};
+/* --- SITE MODE: normal / results-only / maintenance (shared through the cloud) --- */
+var SITE_MODES = ['normal','results','maintenance'], SITE_MODE = 'normal', SITE_BYPASS = '';
+var SITE_LABELS = { normal:'Normal (all pages)', results:'Results only', maintenance:'Under Maintenance' };
+try{ var _sm = localStorage.getItem('diu_site_mode'); if(SITE_MODES.indexOf(_sm) >= 0) SITE_MODE = _sm; }catch(e){}
+function siteMenu(){
+    if(SITE_MODE === 'results') return [["results","","Academic Result"],["teaching","","Teaching Evaluation"]];
+    return MENU;
+}
+function goAdmin(id){ SITE_BYPASS = id; go(id); }
+function applyMode(){
+    var mt = document.getElementById('mtwrap'), aw = document.getElementById('authwrap'), ap = document.getElementById('appwrap');
+    if(!mt || !aw || !ap) return;
+    if(SITE_MODE === 'maintenance'){
+        mt.style.display = '';
+        aw.style.display = 'none';
+        ap.style.display = 'none';
+        document.body.classList.remove('open');
+        return;
+    }
+    mt.style.display = 'none';
+    if(IS_LOGGED_IN){
+        ap.style.display = '';
+        aw.style.display = 'none';
+        if(APP_READY){ buildSide(); render(true); }
+    } else {
+        aw.style.display = '';
+        ap.style.display = 'none';
+    }
+}
+function siteSetMode(m){
+    if(SITE_MODES.indexOf(m) < 0 || m === SITE_MODE) return;
+    SITE_MODE = m;
+    try{ localStorage.setItem('diu_site_mode', m); }catch(e){}
+    applyMode();
+}
+function rsSitePanel(){
+    var cur = SITE_MODE;
+    function b(m, label, color){
+        return '<button class="btn full" style="background:'+color+(cur === m ? ';outline:3px solid #ffc107' : '')+'" onclick="siteSwitch(\''+m+'\')">'+(cur === m ? '✓ ' : '')+label+'</button>';
+    }
+    document.getElementById('pwBox').innerHTML = '<div class="pw-ov"><div class="pw-box"><h3>Site Mode</h3><div class="rs-btns" style="flex-direction:column;gap:10px">'
+    + b('normal', 'Normal – all pages', '#198754')
+    + b('results', 'Results only – Academic Result &amp; Teaching Evaluation', '#0d6efd')
+    + b('maintenance', 'Under Maintenance', '#dc3545')
+    + '<button class="btn full" style="background:#8a8fa8" onclick="rsPwClose()">Cancel</button></div></div></div>';
+}
+async function siteSwitch(m){
+    if(SITE_MODES.indexOf(m) < 0) return;
+    var ok = false;
+    try{
+        if(window.fbReady && window.fbDb && window.fbSetDoc){
+            await window.fbSetDoc(window.fbDoc(window.fbDb, "portalData", "mainStore"), { siteMode: m }, { merge: true });
+            ok = true;
+        }
+    }catch(e){ console.error('Site mode cloud save error', e); }
+    siteSetMode(m);
+    rsPwClose();
+    alert(ok ? 'Site mode changed to "' + SITE_LABELS[m] + '" for everyone.' : 'Changed on this device only (cloud save failed). Try again when online.');
+}
 /* --- ACCOUNT PASSWORD (changeable; stored as a SHA-256 hash, shared through the cloud) --- */
 var ACC_K = [], ACC_H = [];
 (function(){
@@ -1557,10 +1662,14 @@ function accSetHash(h){
 function accLoadCloud(){
     if(!window.fbReady){ window.addEventListener('fbready', accLoadCloud, { once: true }); return; }
     try{
-        window.fbGetDoc(window.fbDoc(window.fbDb, "portalData", "mainStore")).then(function(snap){
-            if(snap.exists()){ var d = snap.data(); if(d && d.pwHash) accSetHash(d.pwHash); }
+        window.fbOnSnapshot(window.fbDoc(window.fbDb, "portalData", "mainStore"), function(snap){
+            if(snap.exists()){
+                var d = snap.data();
+                if(d && d.pwHash) accSetHash(d.pwHash);
+                if(d && d.siteMode) siteSetMode(d.siteMode);
+            }
             ACC_LOADED = true;
-        }).catch(function(){ ACC_LOADED = true; });
+        }, function(){ ACC_LOADED = true; });
     }catch(e){ ACC_LOADED = true; }
 }
 function accWait(ms){
@@ -1597,6 +1706,13 @@ async function accSave(){
 }
 accLoadCloud();
 
+function pubMenu(){
+    var d = document.getElementById('pubDd'); if(d) d.style.display = (d.style.display === 'none' ? '' : 'none');
+}
+function pubHome(){
+    var d = document.getElementById('pubDd'); if(d) d.style.display = 'none';
+    showLanding();
+}
 function showLanding(){
     IS_LOGGED_IN = false;
     document.getElementById('authwrap').style.display = '';
@@ -1604,6 +1720,7 @@ function showLanding(){
     document.getElementById('landing').style.display = '';
     document.getElementById('signin').style.display = 'none';
     document.getElementById('siErr').style.display = 'none';
+    if(SITE_MODE === 'maintenance') applyMode();
 }
 
 function showSignin(){
@@ -1659,9 +1776,10 @@ function doLogout(){
 var siPwEl = document.getElementById('siPw');
 if(siPwEl) siPwEl.addEventListener('keydown', function(e){ if(e.key==='Enter') doLogin(); });
 
-function initApp(){
+function buildSide(){
+    MENU.forEach(function(m){ if(m[0]==='g'){ m[3].forEach(function(x){ TITLES[x[0]]=x[1]; }); } else { TITLES[m[0]]=m[2]; } });
     var s = '<div class="logo"><img src="logo.png" alt="DIU Logo"></div>';
-    MENU.forEach(function(m,i){
+    siteMenu().forEach(function(m,i){
         if(m[0]==='g'){
             s += '<a data-g="'+i+'" style="cursor:pointer">'+m[1]+' '+m[2]+'<span class="arr">›</span></a><div class="sm" id="g'+i+'">'+m[3].map(function(x){ TITLES[x[0]]=x[1]; return '<a data-id="'+x[0]+'" href="#'+x[0]+'">'+x[1]+'</a>'; }).join('')+'</div>';
         } else {
@@ -1672,7 +1790,7 @@ function initApp(){
     
     document.getElementById('side').innerHTML = s;
     document.querySelectorAll('#side a[data-id]').forEach(function(a){
-        a.addEventListener('click', function(e){ e.preventDefault(); go(a.dataset.id); });
+        a.addEventListener('click', function(e){ e.preventDefault(); goSlow(a.dataset.id); });
     });
     
     document.querySelectorAll('#side a[data-g]').forEach(function(a){
@@ -1687,6 +1805,9 @@ function initApp(){
         });
     });
     
+}
+function initApp(){
+    buildSide();
     var tgEl = document.getElementById('tg'); if(tgEl) tgEl.onclick = function(){ document.body.classList.toggle('open'); };
     var ovEl = document.getElementById('ov'); if(ovEl) ovEl.onclick = function(){ document.body.classList.remove('open'); };
     
@@ -1710,6 +1831,7 @@ if(IS_LOGGED_IN){
 } else {
     showLanding();
 }
+applyMode();
 </script>
 </body>
 </html>
